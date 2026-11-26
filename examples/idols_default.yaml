@@ -1,0 +1,29 @@
+# ============================================================================
+# idols_default.yaml : player file for Idols of Ash (solo example)
+# ============================================================================
+# Place it in the "Players" folder of your Archipelago installation,
+# then run "Generate" from the Archipelago Launcher.
+# The other .yaml files in the Players folder also take part in the generation:
+# remove the ones you do not want for a solo test.
+
+# Slot name. Must be IDENTICAL to "slot" in the mod's ap_config.cfg (case sensitive).
+name: idols_default
+
+# Game name: do not change.
+game: Idols of Ash
+
+description: Idols of Ash Description
+
+Idols of Ash:
+  # DeathLink: when a DeathLink player dies, everyone dies.
+  # UNTESTED in this version. You must ALSO enable death_link in the mod's ap_config.cfg.
+  #   false (default) | true
+  death_link: false
+
+  # Percentage of the free locations filled with traps (0 to 100).
+  # There are 24 locations, 10 of them taken by fixed items (6 Rope Extension + 4 Max HP Up):
+  # 14 free locations remain.
+  #   0   -> no traps (14 Healing Ember)
+  #   25  -> about 4 traps (default)
+  #   100 -> 14 traps
+  trap_percentage: 25
