@@ -19,6 +19,7 @@ signal climber_left()                ## the level was left (death, menu, scene c
 signal location_triggered(kind, key) ## kind = "ember" (key = node name) or "dialogue" (key = relative path)
 signal player_died()                 ## the climber has just died (emitted once per death)
 signal ending_reached()              ## the climber crossed the ending trigger
+signal main_menu_ready(menu)         ## the main menu has just been built (its own _ready has run)
 
 const HOOK_META := "ap_hooked"       # marker set on nodes already hooked (avoids duplicates)
 
@@ -36,6 +37,7 @@ func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	get_tree().node_added.connect(_on_node_added)
 	_connect_dialogic()
+	_scan_existing_menu.call_deferred()
 
 
 # --------------------------------------------------------------------------
@@ -75,6 +77,8 @@ func _on_node_added(n: Node) -> void:
 		_hook_ember.call_deferred(n)
 	elif sp == _data.SCRIPT_ENDING:
 		_hook_ending.call_deferred(n)
+	elif sp == _data.SCRIPT_MENU:
+		_announce_menu.call_deferred(n)
 	elif sp == _data.SCRIPT_CLIMBER:
 		_wait_for_climber(n)
 
@@ -101,6 +105,33 @@ func _wait_for_climber(c: Node) -> void:
 
 func _on_climber_exiting() -> void:
 	climber_left.emit()
+
+
+# --------------------------------------------------------------------------
+# Main menu
+# --------------------------------------------------------------------------
+
+## Catch-up for a menu that was already in the tree when the mod started (node_added missed it).
+func _scan_existing_menu() -> void:
+	var stack: Array = [get_tree().root]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		if _script_path(n) == _data.SCRIPT_MENU:
+			_announce_menu(n)
+			return
+		stack.append_array(n.get_children())
+
+
+## Deferred on purpose: the menu's own _ready() (which decides which difficulty buttons are
+## visible) has finished by the time this runs, so our changes are not overwritten by it.
+func _announce_menu(n) -> void:
+	if not is_instance_valid(n):
+		return
+	var menu_node := n as Node
+	if menu_node.has_meta(HOOK_META):
+		return
+	menu_node.set_meta(HOOK_META, true)
+	main_menu_ready.emit(menu_node)
 
 
 # --------------------------------------------------------------------------

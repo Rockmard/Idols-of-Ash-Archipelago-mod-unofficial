@@ -29,6 +29,6 @@ class TrapPercentage(Range):
 @dataclass
 class IdolsOfAshOptions(PerGameCommonOptions):
     # DeathLink: when a player dies, the other DeathLink players die too.
-    # It must ALSO be enabled in the mod's ap_config.cfg ([gameplay] section, death_link = true).
+    # The mod follows this option by itself (slot_data); ap_config.cfg [gameplay] death_link_mode can override it.
     death_link: DeathLink
     trap_percentage: TrapPercentage

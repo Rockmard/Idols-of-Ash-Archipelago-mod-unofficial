@@ -18,6 +18,7 @@ extends Node
 ##
 ## Keys (configurable in ap_config.cfg, section [hotkeys]):
 ##   F8  reconnect    F7  show status
+##   deathlink_test (no key by default)  simulates a received DeathLink, to test the reception path
 ##
 ## ---------------------------------------------------------------------------
 ## HELPERS AVAILABLE TO ap_items.gd (through `ctx.xxx`):
@@ -37,7 +38,7 @@ extends Node
 ##   ctx.in_level()                   same + loading delay elapsed (for one-shot effects)
 ## ---------------------------------------------------------------------------
 
-const MOD_VERSION := "0.1.3"
+const MOD_VERSION := "0.3.0"
 const MOD_DIR := "user://ap_mod/"
 const LOG_PATH := "user://ap_mod/ap_mod.log"
 const STATE_PATH := "user://ap_mod/ap_state.json"
@@ -50,6 +51,8 @@ var client = null        # ap_client.gd
 var hooks = null         # ap_hooks.gd
 var ui = null            # ap_ui.gd
 var items = null         # ap_items.gd (may stay null if the file has an error)
+var menu = null          # ap_menu.gd (optional: the vanilla menu stays if it cannot load)
+var difficulty = null    # ap_difficulty.gd (optional: the vanilla Normal rules stay if it cannot load)
 
 var cfg: ConfigFile = ConfigFile.new()
 
@@ -73,12 +76,17 @@ var _level_ready_ms: int = -1
 var _inactive_notice_shown: bool = false
 
 var _deathlink_active: bool = false
+var _deathlink_reason: String = "not connected yet"   # why it is active or not (F7 and log)
 var _suppress_death_send_until_ms: int = 0
 var _last_deathlink_sent_time: float = -1.0
 var _last_deathlink_in_ms: int = -1000000
+var _deathlink_sent: int = 0        # deaths sent to the other players during this launch
+var _deathlink_received: int = 0    # deaths imposed by the other players during this launch
+var _deathlink_echoes: int = 0      # our own packets that came back from the server (proof that the tag works)
 
 var _key_reconnect: int = KEY_F8
 var _key_status: int = KEY_F7
+var _key_deathlink_test: int = 0    # 0 = disabled (a key that kills the climber is opt-in)
 
 
 # --------------------------------------------------------------------------
@@ -148,12 +156,17 @@ func _ready() -> void:
 	hooks.location_triggered.connect(_on_location_triggered)
 	hooks.player_died.connect(_on_player_died)
 	hooks.ending_reached.connect(_on_ending_reached)
+	hooks.main_menu_ready.connect(_on_main_menu_ready)
+
+	# --- optional modules: menu and difficulty (each one has its own error domain) ---------
+	_load_menu_and_difficulty()
 
 	# --- YOUR items file (separate error domain) ----------------------------
 	_load_items_module()
 
 	_key_reconnect = OS.find_keycode_from_string(str(opt("hotkeys", "reconnect", "F8")))
 	_key_status = OS.find_keycode_from_string(str(opt("hotkeys", "status", "F7")))
+	_key_deathlink_test = OS.find_keycode_from_string(str(opt("hotkeys", "deathlink_test", "")))
 
 	_refresh_status()
 	say("[color=#FFE060]Archipelago mod v%s loaded[/color]  (F8: reconnect, F7: status)" % MOD_VERSION, 8.0)
@@ -197,6 +210,28 @@ func _instantiate(file_name: String):
 	if s == null:
 		return null
 	return s.new()
+
+
+func _load_menu_and_difficulty() -> void:
+	if bool(opt("menu", "replace_difficulty_menu", true)):
+		menu = _instantiate("ap_menu.gd")
+		if menu != null:
+			menu.setup(self)
+		else:
+			write_log("ap_menu.gd could not be loaded: the vanilla difficulty menu stays as is")
+	else:
+		write_log("menu: replace_difficulty_menu = false, vanilla menu kept")
+	difficulty = _instantiate("ap_difficulty.gd")
+	if difficulty != null:
+		difficulty.setup(self)
+	else:
+		write_log("ap_difficulty.gd could not be loaded: the vanilla Normal rules stay as is")
+
+
+func _on_main_menu_ready(m) -> void:
+	write_log("menu: main menu detected")
+	if menu != null:
+		menu.customize(m)
 
 
 func _load_items_module() -> void:
@@ -351,16 +386,25 @@ func damage_player(amount: float, lethal: bool = false) -> bool:
 	return true
 
 
+## Kills the climber through the game's own damage code. Returns true only if the death really started.
+## The game ignores a lethal blow during a scene transition or the ending (Climber.took_lethal_damage): in that
+## case the health is put back, otherwise the climber would stay alive at 0 HP.
 func kill_player() -> bool:
 	var c := climber()
 	if c == null:
 		return false
+	if bool(c.get("lethalDamageHandled")) or bool(c.get("prevent_player_death")):
+		return false
+	var hp_before := float(c.get("health"))
 	c.call("take_damage", 1.0e9)
-	if float(c.get("health")) > 0.0:
+	if not bool(c.get("lethalDamageHandled")) and float(c.get("health")) > 0.0:
 		# Damage multiplier too low: force it.
 		c.set("health", 0.0)
 		c.call("took_lethal_damage")
-	return true
+	if bool(c.get("lethalDamageHandled")):
+		return true
+	c.set("health", hp_before)
+	return false
 
 
 # --------------------------------------------------------------------------
@@ -460,6 +504,11 @@ func _enter_session() -> void:
 func _process(delta: float) -> void:
 	if client == null:
 		return
+	# every frame: both are very cheap and must react before the level is built
+	if menu != null:
+		menu.tick()
+	if difficulty != null:
+		difficulty.tick(delta)
 	_queue_in -= delta
 	if _queue_in <= 0.0:
 		_queue_in = 0.25
@@ -482,6 +531,8 @@ func _input(event: InputEvent) -> void:
 		client.start()
 	elif _key_status != 0 and key.keycode == _key_status:
 		_show_status()
+	elif _key_deathlink_test != 0 and key.keycode == _key_deathlink_test:
+		_test_deathlink()
 
 
 func _show_status() -> void:
@@ -493,9 +544,71 @@ func _show_status() -> void:
 	say("Connection: [color=%s]%s[/color]  | server: %s  | slot: %s" % [
 		client.status_color(), client.describe_state(), esc(client.server_text), esc(client.slot_name)], 8.0)
 	say("Mod active: %s  | climber ready: %s" % [str(is_active()), str(in_level())], 8.0)
+	say("DeathLink: %s  | sent %d  | received %d  | own packets back %d" % [
+		"active" if _deathlink_active else "inactive", _deathlink_sent, _deathlink_received, _deathlink_echoes], 8.0)
+	write_log("F7: DeathLink: %s (%s)" % ["active" if _deathlink_active else "inactive", _deathlink_reason])
+	if difficulty != null:
+		say("Difficulty: %s" % esc(difficulty.describe_short()), 8.0)
+		write_log("F7: difficulty: " + difficulty.describe())
+	_show_world_status()
 	say("Locations checked: %d / %d  | pending: %d" % [
 		checked_names.size(), total_locations, _pending_count()], 8.0)
 	say("Items received: %d  | applied: %d" % [received.size(), int(_session.get("processed", 0))], 8.0)
+
+
+## Second half of the F7 report: what the game is really using right now (used by the in-game test plan).
+## On screen it stays short (3 lines); the log has the details (creature positions).
+func _show_world_status() -> void:
+	var g := game()
+	if g == null:
+		return
+	var b = balance()
+	var c := climber()
+	var line1 := "Creatures: "
+	var centipedes: Variant = g.get("centipedes")
+	if centipedes is Array:
+		var list: Array = centipedes as Array
+		line1 += "%d alive" % list.size()
+		var closest := _log_creature_positions(list)
+		if closest >= 0.0:
+			line1 += " (closest pair %.1f m)" % closest
+	else:
+		line1 += "?"
+	if b != null:
+		line1 += "  | speed %s/%s  | damage x%s" % [
+			str(get_prop(b, "centipede_movement_speed_close", "?")),
+			str(get_prop(b, "centipede_movement_speed_far", "?")),
+			str(get_prop(b, "damage_multiplier", "?"))]
+	else:
+		line1 += "  | no active balance settings (menu?)"
+	say(line1, 8.0)
+	write_log("F7: " + line1)
+	if c != null:
+		var rs = get_prop(get_prop(c, "Rope", null), "_settings", null)
+		var max_len: float = float(get_prop(rs, "ropeLengthMax", -1.0))
+		var line2 := "Rope: max %.2f m  | Rope Extension copies: %d" % [max_len, int(totals.get("Rope Extension", 0))]
+		say(line2, 8.0)
+		write_log("F7: " + line2)
+
+
+## Writes the position of every creature to the log and returns the distance between the two closest
+## ones (-1 if fewer than two). A distance close to 0 means two creatures are stacked on each other.
+func _log_creature_positions(list: Array) -> float:
+	var closest := -1.0
+	for i in range(list.size()):
+		var a: Variant = list[i]
+		if not is_instance_valid(a) or not (a is Node3D):
+			continue
+		var pa: Vector3 = (a as Node3D).global_position
+		write_log("F7: creature %d at (%.1f, %.1f, %.1f)" % [i, pa.x, pa.y, pa.z])
+		for j in range(i + 1, list.size()):
+			var b: Variant = list[j]
+			if not is_instance_valid(b) or not (b is Node3D):
+				continue
+			var d: float = pa.distance_to((b as Node3D).global_position)
+			if closest < 0.0 or d < closest:
+				closest = d
+	return closest
 
 
 func _pending_count() -> int:
@@ -545,6 +658,12 @@ func _on_client_connected() -> void:
 		say("[color=#FF6060]AP: data for game '%s' is missing. Is the APWorld installed for the server?[/color]" % data.GAME_NAME, 15.0)
 	_enter_session()
 	_audit_items()
+	# The server sends the COMPLETE item list after "Connected". Forget the list of the previous connection
+	# first: if this is ANOTHER multiworld that has no item for us yet, no ReceivedItems packet comes and the
+	# old items (state items such as Rope Extension, and events such as traps) would be applied again.
+	# No apply_state_items() here: with zero totals it would briefly lower max HP of a same-seed reconnection.
+	received.clear()
+	totals.clear()
 	checked_names.clear()
 	for id in client.checked_locations.keys():
 		var n: String = client.location_id_to_name(int(id))
@@ -579,20 +698,44 @@ func _audit_items() -> void:
 		write_log("AUDIT: functions in ap_items.gd whose name does not exist in the APWorld: %s" % str(unknown))
 
 
+## DeathLink is decided by the YAML of the seed (slot_data["death_link"]), unless ap_config.cfg
+## [gameplay] death_link_mode says otherwise:
+##   "auto" (default): follow the YAML;  "off": never take part;  "on": take part even if the YAML says no
+##   (to test without regenerating the multiworld).
+## The decision and its reason are always written to the log: a silent "inactive" hid the cause of the
+## first failed test (it needed the YAML AND a second switch in ap_config.cfg).
 func _setup_deathlink() -> void:
-	_deathlink_active = false
-	if not bool(opt("gameplay", "death_link", false)):
-		return
-	if not bool(client.slot_data.get("death_link", false)):
-		write_log("DeathLink requested in ap_config.cfg but disabled in the YAML of this seed")
-		say("DeathLink: disabled in the YAML of this seed", 8.0)
-		return
+	var mode := str(opt("gameplay", "death_link_mode", "auto")).strip_edges().to_lower()
+	if mode != "auto" and mode != "on" and mode != "off":
+		write_log("DeathLink: unknown death_link_mode '%s' (expected auto, on or off): using auto" % mode)
+		mode = "auto"
+	var in_yaml: bool = bool(client.slot_data.get("death_link", false))
+	var want: bool = in_yaml
+	var reason := "enabled by the YAML of this seed (death_link: true)"
+	if mode == "off":
+		want = false
+		reason = "disabled by death_link_mode = off in ap_config.cfg"
+	elif mode == "on":
+		want = true
+		reason = "forced by death_link_mode = on in ap_config.cfg (the YAML says %s)" % str(in_yaml)
+	elif not in_yaml:
+		reason = "disabled: the YAML of this seed has death_link: false (change it and regenerate the multiworld, or use death_link_mode = on to test)"
+	# The server only sends us the Bounce packets of the tags we announce.
 	var t: Array = client.tags.duplicate()
-	if not t.has("DeathLink"):
+	var has_tag: bool = t.has("DeathLink")
+	if want and not has_tag:
 		t.append("DeathLink")
-	client.send_connect_update(t)
-	_deathlink_active = true
-	say("[color=#FA8072]DeathLink active[/color]", 8.0)
+		client.send_connect_update(t)
+	elif not want and has_tag:
+		t.erase("DeathLink")
+		client.send_connect_update(t)
+	_deathlink_active = want
+	_deathlink_reason = reason
+	write_log("DeathLink: %s (mode=%s, YAML death_link=%s)" % [reason, mode, str(in_yaml)])
+	if want:
+		say("[color=#FA8072]DeathLink active[/color]", 8.0)
+	elif mode == "off" and in_yaml:
+		say("DeathLink: off (death_link_mode in ap_config.cfg)", 8.0)
 
 
 func _on_locations_updated() -> void:
@@ -767,6 +910,8 @@ func _on_ending_reached() -> void:
 
 func _on_climber_ready(c) -> void:
 	_level_ready_ms = Time.get_ticks_msec()
+	if difficulty != null:
+		difficulty.on_level_started()
 	if not is_active():
 		write_log("climber ready outside the Normal campaign: the mod stays inactive for this level")
 		if not _inactive_notice_shown:
@@ -782,6 +927,8 @@ func _on_climber_ready(c) -> void:
 
 func _on_climber_left() -> void:
 	_level_ready_ms = -1
+	if difficulty != null:
+		difficulty.on_level_ended()
 	end_all_timed_effects()
 	if items != null:
 		items.on_level_unloaded()
@@ -857,21 +1004,26 @@ func _announce_received(iname: String, ni: Dictionary) -> void:
 
 
 # --------------------------------------------------------------------------
-# Death and DeathLink (UNTESTED: disabled by default, see ap_config.cfg [gameplay] death_link)
+# Death and DeathLink (ap_config.cfg [gameplay] death_link_mode; by default the YAML of the seed decides)
 # --------------------------------------------------------------------------
 
 func _on_player_died() -> void:
-	if not is_active() or not _deathlink_active or not client.is_online():
+	if not is_active() or not _deathlink_active:
 		return
 	if Time.get_ticks_msec() < _suppress_death_send_until_ms:
 		# This death comes from a received DeathLink: do not send it back (anti-echo).
 		_suppress_death_send_until_ms = 0
+		write_log("DeathLink: this death was imposed by another player, not sent back")
+		return
+	if not client.is_online():
+		write_log("DeathLink: death not sent, not connected to the server")
 		return
 	var t := Time.get_unix_time_from_system()
 	_last_deathlink_sent_time = t
 	var cause := "%s fell into the ash." % client.slot_name
 	client.send_bounce(["DeathLink"], {"time": t, "source": client.slot_name, "cause": cause})
-	write_log("DeathLink sent: %s" % cause)
+	_deathlink_sent += 1
+	write_log("DeathLink sent: %s (time %.4f)" % [cause, t])
 	say("[color=#FA8072]DeathLink sent[/color]", 5.0)
 
 
@@ -879,15 +1031,25 @@ func _on_bounced(packet: Dictionary) -> void:
 	var packet_tags: Variant = packet.get("tags", [])
 	if not (packet_tags is Array) or not (packet_tags as Array).has("DeathLink"):
 		return
-	if not _deathlink_active or not is_active():
-		return
 	var d: Variant = packet.get("data", {})
 	if not (d is Dictionary):
+		write_log("DeathLink: packet without data ignored")
 		return
 	var t := float(d.get("time", 0.0))
 	var source := str(d.get("source", "?"))
-	# Anti-echo: our own DeathLink comes back to us.
-	if absf(t - _last_deathlink_sent_time) < 0.001:
+	var cause := str(d.get("cause", ""))
+	# Anti-echo: the server also sends our own Bounce back to us (we carry the tag too). It is ours if the
+	# source is our slot, or if its time is ours. The time alone is not trusted to the last digit: the JSON
+	# of the game writes only a few decimals, and two of our own deaths can never be 50 ms apart.
+	if source == client.slot_name or (_last_deathlink_sent_time >= 0.0 and absf(t - _last_deathlink_sent_time) < 0.05):
+		_deathlink_echoes += 1
+		write_log("DeathLink: our own packet came back from the server (ignored): the tag works and the round trip is fine")
+		return
+	if not _deathlink_active:
+		write_log("DeathLink received from %s ignored: DeathLink is inactive here (%s)" % [source, _deathlink_reason])
+		return
+	if not is_active():
+		write_log("DeathLink received from %s ignored: not in the Normal campaign" % source)
 		return
 	var now := Time.get_ticks_msec()
 	var cooldown_ms := int(float(opt("gameplay", "death_link_cooldown", 10.0)) * 1000.0)
@@ -899,10 +1061,26 @@ func _on_bounced(packet: Dictionary) -> void:
 		write_log("DeathLink received from %s ignored (no active climber)" % source)
 		return
 	if bool(c.get("prevent_player_death")) or bool(get_prop(game(), "player_waiting_for_respawn", false)):
+		write_log("DeathLink received from %s ignored (the climber cannot die now)" % source)
 		return
+	if not kill_player():
+		write_log("DeathLink received from %s: the game did not let the climber die (scene transition?)" % source)
+		return
+	# Only now: a failed kill must neither start the cooldown nor hide the next real death.
 	_last_deathlink_in_ms = now
 	_suppress_death_send_until_ms = now + 5000
-	var cause := str(d.get("cause", ""))
+	_deathlink_received += 1
 	write_log("DeathLink received from %s: %s" % [source, cause])
 	say("[color=#FA8072]DeathLink: %s[/color]" % esc(cause if cause != "" else source), 8.0)
-	kill_player()
+
+
+## Test key ([hotkeys] deathlink_test): feeds the real reception path with a packet from a made-up player,
+## without the network. It kills the climber, so it is disabled unless the key is set in ap_config.cfg.
+func _test_deathlink() -> void:
+	write_log("DeathLink test key: simulating a DeathLink received from another player")
+	if not _deathlink_active:
+		write_log("DeathLink test: nothing done, DeathLink is inactive (%s)" % _deathlink_reason)
+		say("[color=#FFA040]DeathLink test: DeathLink is inactive, see ap_mod.log[/color]", 8.0)
+		return
+	_on_bounced({"cmd": "Bounced", "tags": ["DeathLink"], "data": {
+		"time": Time.get_unix_time_from_system(), "source": "TEST", "cause": "Simulated DeathLink (test key)"}})

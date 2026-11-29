@@ -59,3 +59,4 @@ const DIALOGUE_LOCATIONS := {
 const SCRIPT_EMBER := "res://treasure_pickup.gd"
 const SCRIPT_ENDING := "res://scripts/ending_trigger_area.gd"
 const SCRIPT_CLIMBER := "res://scripts/climber.gd"
+const SCRIPT_MENU := "res://scripts/main_menu_ui.gd"

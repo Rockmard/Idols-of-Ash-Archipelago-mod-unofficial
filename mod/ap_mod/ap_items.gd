@@ -36,10 +36,25 @@ extends RefCounted
 # SETTINGS (change the values here, no other line to touch)
 # ----------------------------------------------------------------------------
 
-## "Rope Extension": rope length gained PER copy, as a % of the base length.
-## Game base = 25 m. Examples: 10.0 -> +2.5 m per item (default); 20.0 -> +5 m; 5.0 -> +1.25 m.
-## WARNING: never make the rope SHORTER during a climb (the slack gauge would become negative).
+## "Rope Extension" has two modes, chosen by [difficulty] rope_start_percent in ap_config.cfg:
+##
+##  * rope_start_percent = 100 (legacy mode): the rope starts at the game's length and each copy
+##    ADDS ROPE_PERCENT_PER_COPY % of it. Game base = 25 m. Examples: 10.0 -> +2.5 m per item
+##    (default); 20.0 -> +5 m; 5.0 -> +1.25 m.
+##
+##  * rope_start_percent < 100 (Archipelago difficulty): the rope STARTS shorter and the copies
+##    give it back. After ROPE_COPIES_FOR_FULL copies the rope is back to 100 % of the game's length,
+##    in equal steps. Example with 50 % and 6 copies: 12.5 m, 14.6, 16.7, 18.75, 20.8, 22.9, 25 m.
+##    ROPE_COPIES_FOR_FULL must match the number of "Rope Extension" items in the world (6 in
+##    the current APWorld, see apworld/idols_of_ash/items.py).
+##    Copies beyond that add ROPE_BONUS_PERCENT_PER_EXTRA_COPY % each (0.0 = nothing, the rope stops
+##    at the game's length).
+##
+## WARNING: the rope is never made SHORTER during a climb (the slack gauge would become negative):
+## only the first application after a spawn may shorten it, see rope_next().
 const ROPE_PERCENT_PER_COPY := 10.0
+const ROPE_COPIES_FOR_FULL := 6
+const ROPE_BONUS_PERCENT_PER_EXTRA_COPY := 0.0
 
 ## "Max HP Up": max hit points gained PER copy. Game base = 100.
 ## Examples: 25.0 (default); 10.0 (discreet); 50.0 (generous).
@@ -75,6 +90,7 @@ var ctx = null   # ap_main.gd: see the list of helpers at the top of ap_main.gd
 var _climber_id: int = 0
 var _base_hp: float = -1.0
 var _base_rope: float = -1.0
+var _rope_applied: bool = false      # first application for the current climber done?
 var _hp_total_applied: int = -1
 var _glass_balance = null
 
@@ -119,6 +135,7 @@ func on_level_loaded(c) -> void:
 		return   # already captured for this climber: never capture twice (we would read our own values)
 	_climber_id = id
 	_hp_total_applied = -1
+	_rope_applied = false
 	_base_hp = float(ctx.get_prop(c, "healthMax", 100.0))
 	_base_rope = -1.0
 	var rs = _rope_settings()
@@ -134,24 +151,59 @@ func on_level_unloaded() -> void:
 	_base_hp = -1.0
 	_base_rope = -1.0
 	_hp_total_applied = -1
+	_rope_applied = false
 
 
 # ----------------------------------------------------------------------------
 # STATE ITEMS
 # ----------------------------------------------------------------------------
 
-## Rope Extension: ropeLengthMax = base x (1 + percentage x total).
-## Example with 3 copies and ROPE_PERCENT_PER_COPY = 10: 25 x 1.30 = 32.5 m.
+## Rope length (in % of the game's length) for a number of Rope Extension copies. Pure function,
+## no access to the game: this is what tests/rope_table.py reproduces and checks.
+func rope_percent(total: int) -> float:
+	var start: float = clampf(float(ctx.opt("difficulty", "rope_start_percent", 35.0)), 10.0, 100.0)
+	if start >= 100.0:
+		return 100.0 + ROPE_PERCENT_PER_COPY * float(total)
+	var n: int = maxi(1, ROPE_COPIES_FOR_FULL)
+	var pct: float = start + (100.0 - start) * float(mini(total, n)) / float(n)
+	pct += ROPE_BONUS_PERCENT_PER_EXTRA_COPY * float(maxi(0, total - n))
+	return pct
+
+
+## Which value the rope maximum takes when we want `target` while it currently is `current`.
+## Pure function (tests/rope_table.py mirrors it):
+##   - the FIRST application for a climber is free: it may shorten the rope (the climber has just
+##     spawned, nothing is attached yet, and this is how the reduced starting rope is set);
+##   - every later application can only LENGTHEN it: a rope is never shortened during a climb
+##     (the slack gauge would go negative).
+## Why not "shorten only if the rope is not in use": Rope.get_total_length_between_edges() cannot tell,
+## it measures from an edge that sits at the world origin until the first throw (about 870 m at spawn).
+func rope_next(current: float, target: float, first_application: bool) -> float:
+	if first_application:
+		return target
+	return maxf(current, target)
+
+
+## Rope Extension: ropeLengthMax = base x rope_percent(total) / 100.
+## Example (legacy mode) with 3 copies and ROPE_PERCENT_PER_COPY = 10: 25 x 1.30 = 32.5 m.
+## Example (start 50 %) with 0 copies: 12.5 m; with 6 copies: 25 m.
+## The game recreates the rope settings at every spawn, so this is reapplied at every spawn.
 func _state_rope_extension(total: int) -> void:
 	if _base_rope <= 0.0:
 		return
 	var rs = _rope_settings()
 	if rs == null:
 		return
-	var target: float = _base_rope * (1.0 + ROPE_PERCENT_PER_COPY * 0.01 * total)
-	if not is_equal_approx(float(rs.get("ropeLengthMax")), target):
-		rs.set("ropeLengthMax", target)
-		ctx.write_log("ap_items: max rope = %.2f (x%d)" % [target, total])
+	var wanted: float = _base_rope * rope_percent(total) / 100.0
+	var current: float = float(rs.get("ropeLengthMax"))
+	var target: float = rope_next(current, wanted, not _rope_applied)
+	_rope_applied = true
+	if is_equal_approx(current, target):
+		return
+	rs.set("ropeLengthMax", target)
+	ctx.write_log("ap_items: max rope = %.2f m = %.1f %% of %.2f m (x%d copies)" % [target, rope_percent(total), _base_rope, total])
+	if target > wanted + 0.001:
+		ctx.write_log("ap_items: (wanted %.2f m, kept the longer current rope: it is never shortened during a climb)" % wanted)
 
 
 ## Max HP Up: healthMax = base + HP per copy x total.
