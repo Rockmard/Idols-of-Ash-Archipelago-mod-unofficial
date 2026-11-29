@@ -1,0 +1,22 @@
+# Build output
+dist/
+
+# Python
+__pycache__/
+*.pyc
+
+# Local runtime files of the mod (they live in the game's user folder, but may end up here by copy)
+ap_mod.log
+ap_state.json
+dp_cache/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Decompiled game sources (extracted with GDRE Tools): they belong to the game's authors, never commit them
+decompiled/
+recovered_project/
+*.pck

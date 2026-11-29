@@ -27,10 +27,11 @@ This project is not affiliated with or endorsed by the developers of Idols of As
 
 - Connects to an Archipelago server over WebSocket from inside the game, with automatic reconnection and a cached data package.
 - 24 locations: the 19 embers, 4 shrines and the tent of the Normal mode.
-- Permanent items (longer rope, more maximum health), a filler item (full heal) and three timed or instant traps.
+- Permanent items (rope length, more maximum health), a filler item (full heal) and three timed or instant traps.
 - Goal: cross the ending trigger at the bottom of the level. The mod reports it to the server, which can then release the remaining items (`release_mode` set to `auto`).
 - Locations checked while offline are queued and sent on the next connection. Items already applied are remembered across game restarts, so traps are never replayed.
-- Optional DeathLink (implemented, currently untested, disabled by default).
+- **Archipelago difficulty**: the difficulty screen only offers one button, "ARCHIPELAGO". It is the Normal campaign (so shrines and checkpoints keep working) with tougher creatures, released progressively, and a shorter starting rope that the Rope Extension items give back. See [How the randomization works](#how-the-randomization-works).
+- Optional DeathLink, decided by the `death_link` option of the YAML (nothing else to switch on). Tested in game with another Archipelago game, in both directions.
 - Non-invasive: no game file is modified. The mod is enabled by a single `override.cfg` next to the game executable; delete that file and the game is vanilla again.
 
 ## How the randomization works
@@ -39,9 +40,18 @@ Picking up an ember or reading a shrine (or the tent text) in the game is a **lo
 
 The first version has **no logic**: every location is reachable from the start, and none of the items is required to finish the game (they are all classified as useful, filler or trap, never progression). The goal is simply to reach the end of the climb.
 
+The mod also replaces the difficulty screen with a single **ARCHIPELAGO** button. It is the game's Normal campaign under another name, so shrines and checkpoints keep working, but harder:
+
+- **Creatures**: by default two extra creatures on top of the level's own. The first appears 240 seconds after the level starts, the next one 90 seconds after the previous one has appeared, and never while you or another creature is near the spot where the game places the new one. All creatures are faster, chase longer and also go after the grappling hook.
+- **Starting rope**: the rope starts at 35 % of the game's 25 m (8.75 m). Each **Rope Extension** item gives back an equal part of it, and the 6 copies of the world restore the full 25 m. A rope is never shortened while it is in use.
+
+These rules are written into the game's Normal settings only while an Archipelago run is going on, and the original values are put back as soon as you return to the main menu. No game file is modified and the Sandbox is untouched. Finishing the campaign this way counts as finishing the Normal campaign for the game (achievement, unlocked difficulties).
+
+There is no rope logic in the generator, on purpose: in testing the short rope blocked nowhere (the descent can be done without the grappling hook, only harder), so Rope Extension items can be anywhere. Every value above is a setting of the `[difficulty]` section (see [Configuration](#configuration)), and `enabled = false` keeps the creatures and damage of the vanilla Normal campaign (the rope is then set by `rope_start_percent` alone).
+
 ## Requirements
 
-- Idols of Ash on Steam, **Normal mode**. The mod was developed against the build that uses Godot 4.6.3. A game update that renames internal scripts or nodes can break the hooks (see [Troubleshooting](#troubleshooting)).
+- Idols of Ash on Steam, **Normal mode** (the "ARCHIPELAGO" button of the menu is the Normal campaign). The mod was developed against the build that uses Godot 4.6.3. A game update that renames internal scripts or nodes can break the hooks (see [Troubleshooting](#troubleshooting)).
 - Windows (the paths below are the Windows ones; the mod itself is plain GDScript).
 - [Archipelago](https://github.com/ArchipelagoMW/Archipelago/releases) **0.6.4 or later** (tested with 0.6.8).
 - Python 3.10 or later, only if you want to build the APWorld yourself.
@@ -75,7 +85,7 @@ Restart the Launcher. The game "Idols of Ash" is now available for generation.
 
    There must be only one `override.cfg` in that folder. If you already have one, add the `[autoload]` line from ours to it instead of replacing it.
 
-2. Copy the folder `mod/ap_mod/` (the whole folder, with its 7 files) to the game's user data folder, so that you get:
+2. Copy the folder `mod/ap_mod/` (the whole folder, with its 9 files) to the game's user data folder, so that you get:
 
    ```
    %APPDATA%\Godot\app_userdata\Idols of Ash\ap_mod\ap_main.gd
@@ -101,7 +111,7 @@ Hosting on the public archipelago.gg website has **not** been tested. Custom APW
 
 1. Make sure the `slot` in `ap_config.cfg` is exactly the `name:` of your YAML (case sensitive) and that `server` points to your server (`localhost:38281` for a local one).
 2. Start the Archipelago server.
-3. Start the game and begin or continue a **Normal mode** run.
+3. Start the game, click Start, then the single **ARCHIPELAGO** button, or click Continue. (With `replace_difficulty_menu = false` the vanilla difficulty screen comes back: pick Normal.)
 4. A status line appears at the top right of the screen: `AP: connected (your slot)`. Messages appear under it when you check locations or receive items.
 
 ### Keys
@@ -109,9 +119,10 @@ Hosting on the public archipelago.gg website has **not** been tested. Custom APW
 | Key | Action |
 | --- | --- |
 | F8 | (Re)connect to the server |
-| F7 | Show the mod status (connection, locations checked, items received and applied) |
+| F7 | Show the mod status (connection, locations checked, items received and applied, difficulty, creatures, rope length, DeathLink) |
+| none by default | DeathLink test: simulates a DeathLink received from another player and **kills the climber**. Set `deathlink_test` (for example `"F6"`) in `[hotkeys]` to enable it. |
 
-Both keys can be changed in `ap_config.cfg`, section `[hotkeys]`.
+The keys can be changed in `ap_config.cfg`, section `[hotkeys]`.
 
 ### Starting over for tests
 
@@ -133,13 +144,28 @@ Everything is in `ap_config.cfg`; each setting has a comment with examples. The 
 | | `auto_connect` / `auto_reconnect` | `true` | Connect at launch / retry after a failure (5 s, then 10, 20, 40, 60 s). A refused connection is never retried. |
 | `[gameplay]` | `only_normal_campaign` | `true` | The mod stays inactive outside the Normal mode. |
 | | `settle_seconds` | `1.5` | Delay after spawning before one-shot items are applied. |
-| | `death_link` | `false` | DeathLink (untested). Must also be enabled in the YAML. |
+| | `death_link_mode` | `"auto"` | DeathLink: `auto` follows the YAML of the seed, `off` never takes part, `on` takes part even if the YAML says no (for tests, no need to generate the multiworld again). |
+| | `death_link_cooldown` | `10.0` | Minimum seconds between two received DeathLink deaths. |
+| `[menu]` | `replace_difficulty_menu` | `true` | The difficulty screen only shows the "ARCHIPELAGO" button. `false` keeps the vanilla screen. |
+| | `difficulty_name`, `difficulty_description` | `ARCHIPELAGO`, two short lines | Text of the button and of the small description under it. |
+| | `hide_title`, `center_vertically` | `true` | Hide the "DIFFICULTY SELECT" title and its spacers; center the block on the screen. |
+| `[difficulty]` | `enabled` | `true` | Apply the harder rules to the Normal campaign. |
+| | `additional_centipedes` | `2` | Extra creatures on top of the level's own, released one at a time. |
+| | `extra_creature_first_delay_seconds`, `extra_creature_interval_seconds` | `240.0`, `90.0` | Seconds before the first extra creature (the first minute is spent walking to the descent), and between two of them. |
+| | `extra_creature_min_player_distance`, `extra_creature_min_distance` | `40.0`, `25.0` | A release waits while the player, or a creature, is closer than this (metres) to the spot where the game places the new creature. 0 disables the check. |
+| | `centipede_speed_close` / `far` | `8.0` / `16.0` | Creature speed (vanilla Normal 6 / 12). |
+| | `centipede_stamina_regen_rate`, `centipede_starts_at_full_stamina`, `centipede_can_go_after_claw` | `0.05`, `true`, `true` | Chase behaviour (the values of the game's Nightmare mode). |
+| | `damage_multiplier` | `100.0` | Damage taken, in %. |
+| | `rope_start_percent` | `35.0` | Starting rope length as a % of the game's 25 m (10 to 100): 8.75 m at start. 100 gives the old behaviour: the rope starts at 25 m and each Rope Extension adds 10 %. |
 | `[messages]` | `enabled` | `true` | Master switch for on-screen messages (the status line stays). |
 | | `show_*` | see file | Which categories are displayed (received items, chat, hints, ...). |
 | | `anchor`, `pos_y`, `margin_x`, `width_percent`, `font_size`, `duration`, `max_lines` | see file | Position and look of the message block. |
 | `[hotkeys]` | `reconnect`, `status` | `F8`, `F7` | Godot key names. |
+| | `deathlink_test` | empty (disabled) | Key that simulates a received DeathLink and kills the climber, to test the reception without a second player. |
 
-The effect strength of each item (rope percentage, health per copy, trap damage and duration) is configured at the top of `ap_items.gd`, not in `ap_config.cfg`.
+The effect strength of each item (health per copy, trap damage and duration) is configured at the top of `ap_items.gd`, not in `ap_config.cfg`. The starting rope length and the creatures are in `[difficulty]`.
+
+**DeathLink**: when a player who takes part dies, the others die too. Put `death_link: true` in the YAML and generate the multiworld again: the mod reads the option from the server by itself, there is no second switch in `ap_config.cfg`. The decision and its reason are written to the log at every connection (`DeathLink: ...`) and F7 shows whether it is active, with counters. Your own death is not sent back to you, and a death imposed by another player is never sent back to the others. A received death is ignored while the climber cannot die (ending, scene change), during the cooldown, or outside the Normal campaign.
 
 ## Items and locations
 
@@ -161,7 +187,7 @@ Out of 24 locations, 10 hold fixed items; the 14 others are filled with traps an
 
 | Item | Kind | Copies | Effect (defaults, editable in `ap_items.gd`) |
 | --- | --- | --- | --- |
-| Rope Extension | Permanent, useful | 6 | +10 % of the base rope length per copy (25 m base, so +2.5 m each) |
+| Rope Extension | Permanent, useful | 6 | Gives the rope back: it starts at 35 % of 25 m (8.75 m) and each copy restores an equal part, so 6 copies give the full 25 m (see [How the randomization works](#how-the-randomization-works)). With `rope_start_percent = 100`: +10 % of the base rope per copy |
 | Max HP Up | Permanent, useful | 4 | +25 maximum health per copy, and heals by the same amount when received |
 | Healing Ember | Filler | drawn | Full heal |
 | Hurt Trap | Trap | drawn | 25 raw damage, never lethal (leaves at least 1 HP) |
@@ -174,7 +200,7 @@ Timed traps are cancelled when the level is left (death, menu), so their effect 
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `death_link` | `false` | Enables DeathLink for the slot (also needs `death_link = true` in `ap_config.cfg`). |
+| `death_link` | `false` | Enables DeathLink for the slot. The mod follows it by itself; generate the multiworld again after changing it. |
 | `trap_percentage` | `25` | Percentage (0 to 100) of the 14 free locations filled with traps instead of Healing Embers. |
 
 ## Troubleshooting
@@ -194,6 +220,9 @@ Start there. Common cases:
 | `data for game 'Idols of Ash' is missing` | The APWorld is not installed on the machine that runs the server. |
 | `Items without effect in ap_items.gd` (also `NO EFFECT` in the log) | An item exists in `items.py` but has no function in `ap_items.gd`, or the names differ. |
 | Connected but nothing happens when picking up embers | The Normal mode must be active (the log says `inactive` otherwise), and the hooks may have been broken by a game update (`ap_data.gd` holds the script paths). |
+| The difficulty screen still shows every difficulty | `replace_difficulty_menu = false`, or a game update moved a node: look for `menu:` lines in the log. |
+| DeathLink does nothing | Read the `DeathLink:` lines of the log: they say whether it is active and why. The YAML needs `death_link: true` and the multiworld must be generated again after changing it. `death_link_mode = "on"` in `[gameplay]` forces it for a test. |
+| The rope or the creatures are not what you expect | Press F7: it shows the active creature speed and damage, the maximum rope length and the number of Rope Extension copies. The log has the details (`difficulty:` and `ap_items:` lines). |
 | Messages hidden behind the game HUD or off screen | Adjust `anchor`, `pos_y`, `font_size` in `[messages]`. The log line `display: display area = ...` gives the real size. |
 | No messages at all | `enabled = false` in `[messages]`. Errors are then hidden too, but remain in the log. |
 | "Invalid or missing manifest file" when generating | Use the `.apworld` built from this repository; it contains the full `archipelago.json` manifest. |

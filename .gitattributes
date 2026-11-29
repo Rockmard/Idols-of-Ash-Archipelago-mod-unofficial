@@ -1,0 +1,13 @@
+# Normalise line endings. GDScript and config files must stay LF so that Godot and
+# the lint tool read them identically on every platform.
+* text=auto
+*.gd text eol=lf
+*.cfg text eol=lf
+*.py text eol=lf
+*.json text eol=lf
+*.yaml text eol=lf
+*.md text eol=lf
+
+# Binary artifacts
+*.apworld binary
+*.zip binary
