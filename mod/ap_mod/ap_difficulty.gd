@@ -31,12 +31,15 @@ extends RefCounted
 ## with a 0.1 % chance PER FRAME: about 8 s at 120 FPS, 17 s at 60 FPS, and every extra one arrives almost
 ## at once. That is far too fast and depends on the frame rate. So the mod keeps the game's
 ## additional_centipedes at 0 and RAISES it by one, in seconds, when it is time:
-##   - the first extra is released `extra_creature_first_delay_seconds` after the level starts;
+##   - the first extra is released once `extra_creature_first_delay_seconds` of the RUN have been played. The clock
+##     keeps running through deaths (the level is rebuilt at each death and the extras are gone, but dying
+##     must not let the player escape them); it restarts when the run restarts (main menu, pause-menu Restart);
 ##   - the next one `extra_creature_interval_seconds` after the previous clone has really appeared;
 ##   - never while the player is closer than `extra_creature_min_player_distance` to a spawn point,
 ##     nor while a creature is closer than `extra_creature_min_distance` to a spawn point (the game
 ##     puts the clone at the start position of a random creature: that would stack the two).
-## The clone itself is still created and placed by the game. Counters restart at each spawn (death, Continue).
+## The clone itself is still created and placed by the game. The per-level counters restart at each spawn (death,
+## Continue) because the extras are gone; the run clock that the first delay is counted on does not.
 ##
 ## The reduced starting rope is NOT handled here, it is part of the Rope Extension item (ap_items.gd).
 
@@ -64,8 +67,10 @@ var _extra_target: int = 0          # wanted by the configuration
 var _extra_released: int = 0        # written into the game's additional_centipedes during this level
 var _extra_pending: bool = false    # released, the clone has not appeared yet
 var _level_active: bool = false
-var _level_seconds: float = 0.0
-var _next_release_at: float = 0.0   # in level seconds
+var _level_seconds: float = 0.0     # seconds played in THIS level (restarts at each spawn)
+var _run_seconds: float = 0.0       # seconds played in the whole RUN: dying does not reset it
+var _last_game_run_time: float = 0.0
+var _next_release_at: float = 0.0   # in run seconds
 var _base_count: int = -1           # creatures the level itself has (without clones)
 var _gate_reason: String = ""       # why the next release is blocked (for F7 and the log)
 
@@ -106,7 +111,7 @@ func describe_short() -> String:
 		return text + " (arriving)"
 	if _gate_reason != "":
 		return text + " (blocked: %s)" % _gate_reason
-	return text + " (next in %d s)" % int(maxf(0.0, _next_release_at - _level_seconds))
+	return text + " (next in %d s)" % int(maxf(0.0, _next_release_at - _run_seconds))
 
 
 ## Called every frame by ap_main.gd.
@@ -121,8 +126,23 @@ func tick(delta: float) -> void:
 		_apply(g)
 	elif not wanted and _applied:
 		_restore()
+	if _applied:
+		_watch_run_restart(g)
 	if _applied and _level_active and _extra_target > 0:
 		_tick_extra_creatures(g, delta)
+
+
+## A new run starts without going through the main menu when the player picks "Restart" in the pause menu: the
+## game then sets its own run timer (Game.active_run_time) back to 0. A timer that goes backwards means a new run,
+## so the run clock of the extra creatures restarts too. (Start and Continue from the menu pass through
+## _apply() / _restore(), which reset it as well.)
+func _watch_run_restart(g) -> void:
+	var rt := float(ctx.get_prop(g, "active_run_time", 0.0))
+	if rt < _last_game_run_time - 1.0:
+		ctx.write_log("difficulty: new run detected (the game's run timer went back from %d s to %d s): run clock back to 0" % [
+			int(_last_game_run_time), int(rt)])
+		_run_seconds = 0.0
+	_last_game_run_time = rt
 
 
 ## The climber of a level has just been registered by the game (first level, respawn, Continue).
@@ -133,10 +153,14 @@ func on_level_started() -> void:
 	_extra_pending = false
 	_base_count = -1
 	_gate_reason = ""
+	# The first delay is counted on the RUN clock, not restarted by a death: the game rebuilds the level at each
+	# death (the extra creatures are gone, the level's own creature is back) but the run goes on. If the clock is
+	# already past the delay, the first extra is due as soon as the level has settled (and the gates allow it).
 	_next_release_at = maxf(0.0, float(ctx.opt("difficulty", "extra_creature_first_delay_seconds", 240.0)))
 	_write_extra_count(0)
 	if _applied and _extra_target > 0:
-		ctx.write_log("difficulty: level started, first extra creature in %d s (%d wanted)" % [int(_next_release_at), _extra_target])
+		ctx.write_log("difficulty: level started, run clock %d s, first extra creature in %d s (%d wanted)" % [
+			int(_run_seconds), int(maxf(0.0, _next_release_at - _run_seconds)), _extra_target])
 
 
 func on_level_ended() -> void:
@@ -155,6 +179,7 @@ func _tick_extra_creatures(g, delta: float) -> void:
 	if ctx.get_tree().paused:
 		return
 	_level_seconds += delta
+	_run_seconds += delta
 	var list: Variant = g.get("centipedes")
 	if not (list is Array) or (list as Array).is_empty():
 		return   # the game needs at least one creature to clone from
@@ -167,10 +192,10 @@ func _tick_extra_creatures(g, delta: float) -> void:
 	if _extra_pending:
 		if creatures.size() >= _base_count + _extra_released:
 			_extra_pending = false
-			_next_release_at = _level_seconds + maxf(0.0, float(ctx.opt("difficulty", "extra_creature_interval_seconds", 90.0)))
+			_next_release_at = _run_seconds + maxf(0.0, float(ctx.opt("difficulty", "extra_creature_interval_seconds", 90.0)))
 			ctx.write_log("difficulty: extra creature %d/%d has appeared (%d alive)" % [_extra_released, _extra_target, creatures.size()])
 		return
-	if _extra_released >= _extra_target or _level_seconds < _next_release_at:
+	if _extra_released >= _extra_target or _run_seconds < _next_release_at:
 		return
 	var reason := _release_blocked_reason(creatures)
 	if reason != "":
@@ -254,6 +279,8 @@ func _apply(g) -> void:
 	_summary = ", ".join(parts)
 	_extra_released = 0
 	_extra_pending = false
+	_run_seconds = 0.0
+	_last_game_run_time = 0.0
 	ctx.write_log("difficulty: applied to the Normal settings (%s)" % _summary)
 	ctx.write_log("difficulty: original values kept for restoring: %s" % str(_originals))
 
@@ -273,3 +300,5 @@ func _restore() -> void:
 	_extra_target = 0
 	_extra_released = 0
 	_extra_pending = false
+	_run_seconds = 0.0
+	_last_game_run_time = 0.0

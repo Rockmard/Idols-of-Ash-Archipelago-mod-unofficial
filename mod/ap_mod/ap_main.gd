@@ -38,7 +38,7 @@ extends Node
 ##   ctx.in_level()                   same + loading delay elapsed (for one-shot effects)
 ## ---------------------------------------------------------------------------
 
-const MOD_VERSION := "0.3.0"
+const MOD_VERSION := "0.3.1"
 const MOD_DIR := "user://ap_mod/"
 const LOG_PATH := "user://ap_mod/ap_mod.log"
 const STATE_PATH := "user://ap_mod/ap_state.json"
